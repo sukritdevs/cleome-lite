@@ -1859,6 +1859,42 @@ function addCorpHeader(resp) {
     headers
   });
 }
+
+// Download progress for the loading screen: counts bytes of the R / package files.
+var cleomeLoaded = 0;
+var cleomeLastSent = 0;
+async function cleomeNotify(force) {
+  const now = Date.now();
+  if (!force && now - cleomeLastSent < 150) return;
+  cleomeLastSent = now;
+  const all = await self.clients.matchAll({ includeUncontrolled: true });
+  for (const c of all) c.postMessage({ type: "cleome-dl", loaded: cleomeLoaded });
+}
+async function cleomeCountedFetch(request) {
+  const resp = await fetch(request);
+  if (!resp.body) return resp;
+  const reader = resp.body.getReader();
+  const stream = new ReadableStream({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+        cleomeNotify(true);
+        return;
+      }
+      cleomeLoaded += value.byteLength;
+      cleomeNotify(false);
+      controller.enqueue(value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    }
+  });
+  return new Response(stream, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+}
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "cleome-reset") cleomeLoaded = 0;
+});
 self.addEventListener("install", (event) => {
   event.waitUntil(
     Promise.all([self.skipWaiting(), caches.open(version + cacheName)])
@@ -1939,6 +1975,10 @@ self.addEventListener("fetch", function(event) {
         }
       })()
     );
+    return;
+  }
+  if (request.method === "GET" && /\/shinylive\/webr\//.test(url.pathname)) {
+    event.respondWith(cleomeCountedFetch(request));
     return;
   }
   if (request.method !== "GET") {
