@@ -96,7 +96,7 @@
         setInterval(function () {
           if (!finished && lastLoaded / TOTAL >= 0.9 && Date.now() - lastChange > 4000) startingUp();
         }, 1000);
-        function render(loaded) {
+        function render(loaded, stored) {
           if (finished || started) return;
           if (loaded !== lastLoaded) { lastLoaded = loaded; lastChange = Date.now(); }
           var pct = Math.min(100, Math.round((loaded / TOTAL) * 100));
@@ -105,14 +105,17 @@
             bar.classList.remove("cl-wait");
             fill.style.width = pct + "%";
             bar.setAttribute("aria-valuenow", String(pct));
-            status.textContent = "Downloading " + mb(loaded) + " of about " + mb(TOTAL) + " MB (" + pct + "%)";
+            // almost everything coming from this device: say so instead of "downloading"
+            var local = stored >= 0.9 * loaded;
+            status.textContent = (local ? "Loading from this device (saved on your last visit) " : "Downloading ") +
+              mb(loaded) + " of about " + mb(TOTAL) + " MB (" + pct + "%)";
           } else {
             startingUp();
           }
         }
         if ("serviceWorker" in navigator) {
           navigator.serviceWorker.addEventListener("message", function (e) {
-            if (e.data && e.data.type === "cleome-dl") render(e.data.loaded);
+            if (e.data && e.data.type === "cleome-dl") render(e.data.loaded, e.data.stored || 0);
           });
         }
         window.addEventListener("message", function (e) {

@@ -1860,18 +1860,45 @@ function addCorpHeader(resp) {
   });
 }
 
-// Download progress for the loading screen: counts bytes of the R / package files.
+// The R and package files are kept in the browser's own storage, so they are downloaded once and not
+// again on every visit (GitHub Pages only lets the normal browser cache keep them for 10 minutes).
+// The cache name carries a fingerprint of those files: it changes only when they do, and the old
+// copy is then deleted.
+var cleomeCacheName = version + cacheName + "-cleome-26135b8725f7";
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    for (const k of await caches.keys()) {
+      if (k.startsWith(version + cacheName + "-cleome-") && k !== cleomeCacheName) await caches.delete(k);
+    }
+  })());
+});
+
+// Progress for the loading screen: bytes of the R / package files, and how many came from storage.
 var cleomeLoaded = 0;
+var cleomeFromStore = 0;
 var cleomeLastSent = 0;
 async function cleomeNotify(force) {
   const now = Date.now();
   if (!force && now - cleomeLastSent < 150) return;
   cleomeLastSent = now;
   const all = await self.clients.matchAll({ includeUncontrolled: true });
-  for (const c of all) c.postMessage({ type: "cleome-dl", loaded: cleomeLoaded });
+  for (const c of all) c.postMessage({ type: "cleome-dl", loaded: cleomeLoaded, stored: cleomeFromStore });
 }
 async function cleomeCountedFetch(request) {
-  const resp = await fetch(request);
+  if (request.headers.has("range")) return fetch(request);   // partial requests are never cached
+  let resp = null, stored = false;
+  try {
+    const cache = await caches.open(cleomeCacheName);
+    resp = await cache.match(request, { ignoreVary: true });
+    if (resp) {
+      stored = true;
+    } else {
+      resp = await fetch(request);
+      if (resp.status === 200 && resp.body) cache.put(request, resp.clone()).catch(() => {});
+    }
+  } catch (e) {
+    resp = resp || await fetch(request);
+  }
   if (!resp.body) return resp;
   const reader = resp.body.getReader();
   const stream = new ReadableStream({
@@ -1883,6 +1910,7 @@ async function cleomeCountedFetch(request) {
         return;
       }
       cleomeLoaded += value.byteLength;
+      if (stored) cleomeFromStore += value.byteLength;
       cleomeNotify(false);
       controller.enqueue(value);
     },
@@ -1893,7 +1921,7 @@ async function cleomeCountedFetch(request) {
   return new Response(stream, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
 }
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "cleome-reset") cleomeLoaded = 0;
+  if (event.data && event.data.type === "cleome-reset") { cleomeLoaded = 0; cleomeFromStore = 0; }
 });
 self.addEventListener("install", (event) => {
   event.waitUntil(
